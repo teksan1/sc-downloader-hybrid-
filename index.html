@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SC-DL | Hybrid</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+      body { background-color: #0f172a; color: #e2e8f0; font-family: monospace; }
+      .console-box { background: #1e293b; border: 1px solid #334155; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.5); }
+      ::-webkit-scrollbar { width: 8px; }
+      ::-webkit-scrollbar-track { background: #0f172a; }
+      ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+      ::-webkit-scrollbar-thumb:hover { background: #475569; }
+      .cursor-wait { cursor: wait; }
+      .player-bar { backdrop-filter: blur(10px); background: rgba(30, 41, 59, 0.95); }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        const App = () => {
+            const [tab, setTab] = useState('search'); 
+            const [searchMode, setSearchMode] = useState('tracks');
+            const [query, setQuery] = useState('');
+            const [results, setResults] = useState([]);
+            const [loading, setLoading] = useState(false);
+            const [activeDownloads, setActiveDownloads] = useState({});
+            const [logs, setLogs] = useState([]);
+            const [history, setHistory] = useState([]);
+            const [library, setLibrary] = useState([]);
+            const [config, setConfig] = useState({ downloadDir: 'downloads' });
+            const [viewingAlbum, setViewingAlbum] = useState(null);
+            const [albumLoading, setAlbumLoading] = useState(false);
+            const [playingTrack, setPlayingTrack] = useState(null);
+            const audioRef = useRef(null);
+
+            useEffect(() => {
+                fetchHistory();
+                fetchConfig();
+                addLog('info', 'GUI Connected v13.2');
+            }, []);
+
+            const addLog = (type, msg) => {
+                setLogs(prev => [{ type, msg, time: new Date().toLocaleTimeString() }, ...prev].slice(0, 100));
+            };
+
+            const fetchHistory = async () => { try { const res = await fetch('/api/history'); setHistory(await res.json()); } catch(e) {} };
+            const fetchConfig = async () => { try { const res = await fetch('/api/config'); setConfig(await res.json()); } catch(e) {} };
+            const fetchLibrary = async () => { 
+                setLoading(true);
+                addLog('info', 'Scanning library...');
+                try { 
+                    const res = await fetch('/api/library/scan'); 
+                    const data = await res.json();
+                    setLibrary(data);
+                    addLog('success', `Library scanned. ${data.length} files.`);
+                } catch(e) { addLog('error', 'Library scan failed'); }
+                setLoading(false);
+            };
+
+            const runLibraryTask = async (task) => {
+                if(!confirm(`Run ${task} on library? This may take a while.`)) return;
+                addLog('info', `Starting task: ${task}...`);
+                try {
+                    await fetch(`/api/library/${task}`, { method: 'POST' });
+                    addLog('success', `Task ${task} initiated. Check logs.`);
+                    setTimeout(fetchLibrary, 2000);
+                } catch(e) { addLog('error', 'Task failed.'); }
+            };
+
+            const handleSearch = async (e) => {
+                if(e) e.preventDefault();
+                if(!query.trim()) return;
+                setViewingAlbum(null);
+                setLoading(true);
+                setResults([]);
+                addLog('info', `Searching [${searchMode}]: "${query}"...`);
+                try {
+                    const endpoint = searchMode === 'tracks' ? '/api/search' : '/api/search-albums';
+                    const res = await fetch(`${endpoint}?q=${encodeURIComponent(query)}`);
+                    const data = await res.json();
+                    setResults(data);
+                    if(data.length === 0) addLog('error', 'No results found.');
+                    else addLog('success', `Found ${data.length} results.`);
+                    fetchHistory();
+                } catch (e) { addLog('error', 'Search failed.'); } 
+                finally { setLoading(false); }
+            };
+
+            const handleDownload = async (item, isAlbumBatch = false) => {
+                const id = item.id || item.url;
+                if(activeDownloads[id]) return;
+                setActiveDownloads(prev => ({...prev, [id]: 'loading'}));
+                const endpoint = isAlbumBatch ? '/api/download-album' : '/api/download';
+                addLog('info', isAlbumBatch ? `Batch: ${item.title}` : `DL: ${item.title}`);
+                try {
+                    const res = await fetch(endpoint, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(item) });
+                    const data = await res.json();
+                    if(res.ok) {
+                        addLog('success', isAlbumBatch ? 'Batch started.' : `Saved: ${data.filename}`);
+                        setActiveDownloads(prev => ({...prev, [id]: 'done'}));
+                    } else {
+                        addLog('error', `Failed: ${data.error}`);
+                        setActiveDownloads(prev => ({...prev, [id]: 'error'}));
+                    }
+                } catch (e) {
+                    addLog('error', 'Network error.');
+                    setActiveDownloads(prev => ({...prev, [id]: 'error'}));
+                }
+            };
+
+            const handlePlay = (item, isLocal = false) => {
+                let url = isLocal ? `/api/library/stream?file=${encodeURIComponent(item.filename)}` : `/api/stream?url=${encodeURIComponent(item.url)}&source=${item.source}&preview=${encodeURIComponent(item.preview||'')}`;
+                if (playingTrack && (playingTrack.id === (item.id || item.filename))) {
+                    audioRef.current.pause();
+                    setPlayingTrack(null);
+                } else {
+                    setPlayingTrack({ ...item, id: item.id || item.filename, streamUrl: url });
+                    setTimeout(() => { if (audioRef.current) { audioRef.current.load(); audioRef.current.play().catch(e => {}); } }, 50);
+                }
+            };
+
+            const handleViewAlbum = async (album) => {
+                const res = await fetch(`/api/album-details?url=${encodeURIComponent(album.url)}`);
+                const data = await res.json();
+                setViewingAlbum({ ...album, tracks: data.tracks });
+            };
+            
+            const handleUpdateApp = async () => {
+                if(!confirm("Sync with GitHub? This will restart the app.")) return;
+                try {
+                    await fetch('/api/update', { method: 'POST' });
+                    addLog('success', 'Update triggered. Reloading...');
+                    setTimeout(() => window.location.reload(), 8000);
+                } catch(e) { addLog('error', 'Update failed.'); }
+            };
+
+            const updateConfig = async () => { try { await fetch('/api/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(config) }); addLog('success', 'Settings saved.'); } catch(e) { addLog('error', 'Failed to save.'); } };
+
+            const ResultCard = ({ item, isLibrary }) => {
+                const id = item.id || item.url || item.filename;
+                const isPlaying = playingTrack && playingTrack.id === id;
+                const status = activeDownloads[id];
+                
+                return (
+                    <div className={`flex items-center justify-between p-2 bg-gray-900/50 hover:bg-gray-800 rounded border mb-1 ${isPlaying ? 'border-green-500' : 'border-gray-800'}`}>
+                        <div className={`flex-grow min-w-0 mr-4 ${!isLibrary && item.source === 'SC-Album' ? 'cursor-pointer' : ''}`} onClick={() => !isLibrary && item.source === 'SC-Album' && handleViewAlbum(item)}>
+                            <div className="flex items-center gap-2">
+                                {!isLibrary && <span className={`text-[9px] px-1 rounded font-bold ${item.source === 'SC-Album' ? 'bg-purple-900 text-purple-200' : 'bg-cyan-900 text-cyan-200'}`}>{item.source === 'SC-Album' ? 'ALBUM' : 'TRACK'}</span>}
+                                <h3 className={`font-bold truncate text-xs ${isPlaying ? 'text-green-400' : 'text-white'}`}>{item.title || item.filename}</h3>
+                            </div>
+                            <p className="text-[10px] text-gray-400">{item.artist || (item.meta ? `BPM: ${item.meta.bpm || '?'} | Key: ${item.meta.initialKey || '?'}` : '')}</p>
+                        </div>
+                        <div className="flex gap-2 items-center">
+                             {(!item.source || item.source !== 'SC-Album') && (
+                                <button onClick={() => handlePlay(item, isLibrary)} className={`w-6 h-6 rounded-full flex items-center justify-center border ${isPlaying ? 'bg-green-600 border-green-400 text-white' : 'bg-gray-800 border-gray-600 text-gray-300 hover:border-white'}`}>
+                                    {isPlaying ? '⏸' : '▶'}
+                                </button>
+                             )}
+                             {!isLibrary && <button onClick={() => handleDownload(item, item.source === 'SC-Album')} className="text-cyan-500 hover:text-cyan-300 text-[10px] font-bold">GET</button>}
+                        </div>
+                    </div>
+                );
+            };
+
+            return (
+                <div className="min-h-screen p-2 sm:p-4 pb-28 flex flex-col max-w-4xl mx-auto">
+                    <header className="flex flex-col gap-4 mb-4 border-b border-cyan-900/50 pb-4">
+                        <div className="flex justify-between items-center">
+                            <div><h1 className="text-2xl font-bold text-cyan-400">SC-DL <span className="text-white text-xs">v13.2</span></h1></div>
+                            <div className="flex gap-1 bg-gray-900 p-1 rounded-lg border border-gray-800">
+                                {['search', 'library', 'history', 'settings'].map(t => (<button key={t} onClick={() => { setTab(t); if(t==='library') fetchLibrary(); }} className={`px-3 py-1.5 rounded uppercase text-[10px] font-bold transition-all ${tab === t ? 'bg-cyan-700 text-white' : 'text-gray-500'}`}>{t}</button>))}
+                            </div>
+                        </div>
+                    </header>
+                    <main className="flex-grow">
+                        {tab === 'search' && (
+                            <div className="space-y-4">
+                                <div className="flex gap-2">
+                                    <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search..." className="flex-grow bg-gray-900 border border-gray-700 rounded px-4 py-2 text-white text-sm" />
+                                    <button onClick={handleSearch} disabled={loading} className="bg-cyan-700 px-4 rounded text-white font-bold">GO</button>
+                                </div>
+                                <div className="console-box rounded-lg h-[55vh] overflow-y-auto p-2 scrollbar-thin">
+                                    {results.map((t, i) => <ResultCard key={i} item={t} isLibrary={false} />)}
+                                </div>
+                            </div>
+                        )}
+                        {tab === 'library' && (
+                            <div className="space-y-4">
+                                <div className="flex gap-2 overflow-x-auto pb-2">
+                                    <button onClick={fetchLibrary} className="bg-gray-700 text-white px-3 py-1 rounded text-[10px] whitespace-nowrap">REFRESH</button>
+                                    <button onClick={() => runLibraryTask('clean')} className="bg-red-900 text-white px-3 py-1 rounded text-[10px] whitespace-nowrap">CLEAN</button>
+                                    <button onClick={() => runLibraryTask('analyze')} className="bg-purple-900 text-white px-3 py-1 rounded text-[10px] whitespace-nowrap">ANALYZE & TAG</button>
+                                    <button onClick={() => runLibraryTask('sanitize')} className="bg-blue-900 text-white px-3 py-1 rounded text-[10px] whitespace-nowrap">SANITIZE NAMES</button>
+                                </div>
+                                <div className="console-box rounded-lg h-[50vh] overflow-y-auto p-2 scrollbar-thin">
+                                    {library.length === 0 && <div className="text-center text-gray-500 mt-10">Library Empty</div>}
+                                    {library.map((t, i) => <ResultCard key={i} item={t} isLibrary={true} />)}
+                                </div>
+                            </div>
+                        )}
+                        {tab === 'settings' && (
+                            <div className="console-box rounded-lg p-6 space-y-6">
+                                <div><label className="block text-xs font-bold text-cyan-400 mb-2 uppercase tracking-wider">Download Path</label><input value={config.downloadDir} onChange={e => setConfig({...config, downloadDir: e.target.value})} className="w-full bg-gray-900 border border-gray-700 rounded px-3 py-3 text-sm focus:border-cyan-500 outline-none font-mono text-gray-300" /></div>
+                                <button onClick={updateConfig} className="w-full bg-blue-700 hover:bg-blue-600 text-white px-4 py-3 rounded text-sm font-bold tracking-wide">SAVE CONFIGURATION</button>
+                                <button onClick={handleUpdateApp} className="w-full bg-green-700 hover:bg-green-600 text-white px-4 py-3 rounded text-sm font-bold tracking-wide mt-4">CHECK FOR UPDATES (GITHUB)</button>
+                            </div>
+                        )}
+                    </main>
+                    <div className="mt-4 console-box rounded-lg p-3 h-32 overflow-y-auto text-[10px] font-mono border-t-2 border-gray-800">
+                        <div className="flex flex-col-reverse">{logs.map((l, i) => <div key={i} className={`mb-0.5 ${l.type === 'error' ? 'text-red-400' : 'text-blue-300'}`}>[{l.time}] {l.msg}</div>)}</div>
+                    </div>
+                    {playingTrack && (
+                        <div className="fixed bottom-0 left-0 right-0 player-bar border-t border-cyan-800 p-4 flex items-center justify-between z-50 shadow-lg">
+                            <div className="truncate w-1/3 text-xs text-white font-bold">{playingTrack.title || playingTrack.filename}</div>
+                            <audio ref={audioRef} controls autoPlay className="h-8 w-1/2" src={playingTrack.streamUrl} />
+                            <button onClick={() => { setPlayingTrack(null); audioRef.current.pause(); }} className="ml-2 text-gray-400 hover:text-white p-2 text-xl font-bold">×</button>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>

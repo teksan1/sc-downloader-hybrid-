@@ -1,0 +1,10 @@
+{
+  "downloadDir": "downloads",
+  "analysisDir": "downloads",
+  "audioQuality": "320k",
+  "fileFormat": "mp3",
+  "failSafeEnabled": true,
+  "filterSamples": true,
+  "filterMixes": true,
+  "maxThreads": 0
+}
